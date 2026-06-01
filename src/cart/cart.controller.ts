@@ -1,98 +1,80 @@
 import {
   Controller,
   Get,
-  Delete,
   Put,
+  Delete,
   Body,
   Req,
-  UseGuards,
-  HttpStatus,
-  HttpCode,
-  BadRequestException,
+  Inject,
 } from '@nestjs/common';
-import { BasicAuthGuard } from '../auth';
-import { Order, OrderService } from '../order';
-import { AppRequest, getUserIdFromRequest } from '../shared';
-import { calculateCartTotal } from './models-rules';
-import { CartService } from './services';
-import { CartItem } from './models';
-import { CreateOrderDto, PutCartPayload } from 'src/order/type';
+import { CartService } from './services/cart.service';
+import * as crypto from 'crypto';
 
-@Controller('api/profile/cart')
+@Controller('profile/cart')
 export class CartController {
-  constructor(
-    private cartService: CartService,
-    private orderService: OrderService,
-  ) {}
+  constructor(@Inject(CartService) private readonly cartService: CartService) {}
 
-  // @UseGuards(JwtAuthGuard)
-  @UseGuards(BasicAuthGuard)
   @Get()
-  findUserCart(@Req() req: AppRequest): CartItem[] {
-    const cart = this.cartService.findOrCreateByUserId(
-      getUserIdFromRequest(req),
-    );
-
-    return cart.items;
+  async findUserCart(@Req() req) {
+    const userId = this.getUserId(req);
+    const cart = await this.cartService.findOrCreateByUserId(userId);
+    return this.toFrontendItems(cart);
   }
 
-  // @UseGuards(JwtAuthGuard)
-  @UseGuards(BasicAuthGuard)
   @Put()
-  updateUserCart(
-    @Req() req: AppRequest,
-    @Body() body: PutCartPayload,
-  ): CartItem[] {
-    // TODO: validate body payload...
-    const cart = this.cartService.updateByUserId(
-      getUserIdFromRequest(req),
-      body,
-    );
+  async upsertCart(@Req() req, @Body() body) {
+    const userId = this.getUserId(req);
+    const productId = body?.product?.id ?? body?.product_id ?? body?.productId;
+    const count = body?.count ?? 0;
 
-    return cart.items;
-  }
-
-  // @UseGuards(JwtAuthGuard)
-  @UseGuards(BasicAuthGuard)
-  @Delete()
-  @HttpCode(HttpStatus.OK)
-  clearUserCart(@Req() req: AppRequest) {
-    this.cartService.removeByUserId(getUserIdFromRequest(req));
-  }
-
-  // @UseGuards(JwtAuthGuard)
-  @UseGuards(BasicAuthGuard)
-  @Put('order')
-  checkout(@Req() req: AppRequest, @Body() body: CreateOrderDto) {
-    const userId = getUserIdFromRequest(req);
-    const cart = this.cartService.findByUserId(userId);
-
-    if (!(cart && cart.items.length)) {
-      throw new BadRequestException('Cart is empty');
+    if (count <= 0) {
+      const cart = await this.cartService.removeItem(userId, productId);
+      return this.toFrontendItems(cart);
     }
-
-    const { id: cartId, items } = cart;
-    const total = calculateCartTotal(items);
-    const order = this.orderService.create({
-      userId,
-      cartId,
-      items: items.map(({ product, count }) => ({
-        productId: product.id,
-        count,
-      })),
-      address: body.address,
-      total,
-    });
-    this.cartService.removeByUserId(userId);
-
-    return {
-      order,
-    };
+    const cart = await this.cartService.addItem(userId, productId, count);
+    return this.toFrontendItems(cart);
   }
 
-  @UseGuards(BasicAuthGuard)
-  @Get('order')
-  getOrder(): Order[] {
-    return this.orderService.getAll();
+  @Delete()
+  async clearCart(@Req() req) {
+    const userId = this.getUserId(req);
+    await this.cartService.removeByUserId(userId);
+    return [];
+  }
+
+  private toFrontendItems(cart) {
+    if (!cart?.items?.length) return [];
+    return cart.items.map((item) => ({
+      product: { id: item.productId },
+      count: item.count,
+    }));
+  }
+
+  private getUserId(req): string {
+    const authHeader = req.headers?.authorization;
+    if (authHeader?.startsWith('Basic ')) {
+      try {
+        const decoded = Buffer.from(
+          authHeader.replace('Basic ', ''),
+          'base64',
+        ).toString('utf-8');
+        const username = decoded.split(':')[0];
+        return this.usernameToUuid(username);
+      } catch {
+        // fall through
+      }
+    }
+    return '00000000-0000-0000-0000-000000000001';
+  }
+
+  private usernameToUuid(username: string): string {
+    const hash = crypto.createHash('md5').update(username).digest('hex');
+    return [
+      hash.slice(0, 8),
+      hash.slice(8, 12),
+      hash.slice(12, 16),
+      hash.slice(16, 20),
+      hash.slice(20, 32),
+    ].join('-');
   }
 }

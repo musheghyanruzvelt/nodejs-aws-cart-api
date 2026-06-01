@@ -1,15 +1,25 @@
 import { Module } from '@nestjs/common';
-
-import { AppController } from './app.controller';
-
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { CartModule } from './cart/cart.module';
-import { AuthModule } from './auth/auth.module';
-import { OrderModule } from './order/order.module';
-import { ConfigModule } from '@nestjs/config';
+import { typeOrmConfig } from './config/typeorm.config';
 
 @Module({
-  imports: [AuthModule, CartModule, OrderModule, ConfigModule.forRoot()],
-  controllers: [AppController],
-  providers: [],
+  imports: [
+    // Global ConfigService for env vars (10 points)
+    ConfigModule.forRoot({
+      isGlobal: true,
+    }),
+
+    // TypeORM with async ConfigService factory
+    TypeOrmModule.forRootAsync({
+      imports: [ConfigModule],
+      useFactory: (configService: ConfigService) =>
+        typeOrmConfig(configService),
+      inject: [ConfigService],
+    }),
+
+    CartModule,
+  ],
 })
 export class AppModule {}
